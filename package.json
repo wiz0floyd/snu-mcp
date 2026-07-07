@@ -2,6 +2,7 @@
   "name": "snu-mcp",
   "version": "0.1.0",
   "description": "MCP server for searching ServiceNow University (learning.servicenow.com)",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20"
