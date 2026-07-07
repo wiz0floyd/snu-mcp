@@ -1,0 +1,27 @@
+{
+  "name": "snu-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for searching ServiceNow University (learning.servicenow.com)",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "snu-mcp": "bin/snu-mcp.js"
+  },
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist', {recursive:true,force:true})\" && tsc",
+    "dev:mcp": "tsx src/mcp-server.ts",
+    "test": "vitest run",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
+  }
+}
