@@ -1,8 +1,17 @@
-import type { SearchOptions, SearchResultItem, SnuGraphQLResponse, GraphQLRecord } from './types.js';
+import type {
+  SearchOptions,
+  SearchResultItem,
+  SnuGraphQLResponse,
+  GraphQLRecord,
+  DetailedSearchOptions,
+  DetailedSearchResponse,
+  SnuDataBrokerResponse,
+} from './types.js';
 import { SnuApiError } from './types.js';
 
 const ORIGIN = 'https://learning.servicenow.com';
 const GRAPHQL_URL = `${ORIGIN}/api/now/graphql`;
+const DATABROKER_URL = `${ORIGIN}/api/now/uxf/databroker/exec`;
 const TIMEOUT_MS = 10_000;
 
 // Identifies the "Search ServiceNow University" instant-search widget config on the
@@ -11,6 +20,25 @@ const TIMEOUT_MS = 10_000;
 const SEARCH_CONTEXT_CONFIG_ID = '9b9b62121b43811056d66288bd4bcb0a';
 
 const SEARCH_QUERY = `query snCxSearchInputDesktop($searchContextConfigId:String!$term:String!){GlideSearch_Query{suggestions(searchContextConfigId:$searchContextConfigId searchTerm:$term){term data{name records{type columns{label fieldName value displayValue}}}}}}`;
+
+// The lxp-search results page's data-resource definition, config IDs, and requested
+// field set — captured from the real frontend request (see CLAUDE.md "full-search API").
+const DETAILED_SEARCH_DEFINITION_SYS_ID = 'd9c4871687acf610c4ae7626cebb35fd';
+const SEARCH_EVAM_CONFIG_ID = '80eb579d53671010968addeeff7b1215';
+const REQUESTED_FIELDS = JSON.stringify({
+  sn_lxp_content_base: ['number', 'name', 'type', 'level', 'image', 'duration', 'skill', 'subtype', 'x_snc_nl_lxp_hru_link', 'published', 'valid_to', 'catalog'],
+  kb_knowledge: ['kb_knowledge_base', 'kb_category', 'number', 'sys_updated_on', 'sys_view_count', 'x_snc_nl_lxp_hru_link', 'published', 'valid_to'],
+  sn_lxp_achievement: ['name', 'achievement_type', 'x_snc_nl_lxp_sub_type', 'x_snc_nl_lxp_hru_link', 'x_snc_nl_lxp_abbreviated_name', 'state', 'u_level', 'type'],
+  x_snc_nl_lxp_search_card: ['description', 'search_card_link', 'title', 'category', 'image', 'action_text'],
+});
+
+function jsonLiteral(value: string | boolean): { type: 'JSON_LITERAL'; value: string | boolean } {
+  return { type: 'JSON_LITERAL', value };
+}
+
+function stripHighlight(text: string): string {
+  return text.replace(/<\/?highlight>/g, '');
+}
 
 async function fetchWithRetry(url: string, init?: RequestInit): Promise<Response> {
   let lastRes: Response | undefined;
@@ -66,7 +94,7 @@ export async function search(options: SearchOptions): Promise<SearchResultItem[]
       const rawTitle = columnValue(record, 'name') ?? '';
       const relativeUrl = columnValue(record, 'url');
       items.push({
-        title: rawTitle.replace(/<\/?highlight>/g, ''),
+        title: stripHighlight(rawTitle),
         sysId: columnValue(record, 'sys_id'),
         number: columnValue(record, 'number'),
         table: columnValue(record, 'table'),
@@ -76,4 +104,66 @@ export async function search(options: SearchOptions): Promise<SearchResultItem[]
     }
   }
   return items;
+}
+
+export async function searchDetailed(options: DetailedSearchOptions): Promise<DetailedSearchResponse> {
+  const body = [
+    {
+      definitionSysId: DETAILED_SEARCH_DEFINITION_SYS_ID,
+      type: 'GRAPHQL',
+      inputValues: {
+        searchContextConfigId: jsonLiteral(SEARCH_CONTEXT_CONFIG_ID),
+        searchTerm: jsonLiteral(options.query),
+        locale: jsonLiteral('en'),
+        facetFilters: jsonLiteral(JSON.stringify(options.facetFilters ?? [])),
+        searchFilters: jsonLiteral(JSON.stringify(options.typeFilters ?? [])),
+        paginationToken: jsonLiteral(options.paginationToken ?? ''),
+        requestedFields: jsonLiteral(REQUESTED_FIELDS),
+        disableSpellCheck: jsonLiteral(false),
+        sortOptions: jsonLiteral(''),
+        searchEvamConfigId: jsonLiteral(SEARCH_EVAM_CONFIG_ID),
+        searchPurview: jsonLiteral('REGULAR'),
+        vaEvamDefinitionId: jsonLiteral(SEARCH_EVAM_CONFIG_ID),
+      },
+    },
+  ];
+
+  const res = await fetchWithRetry(DATABROKER_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new SnuApiError(res.status, `API error ${res.status}: ${res.statusText}`);
+
+  const responseBody = (await res.json()) as SnuDataBrokerResponse;
+  const output = responseBody.result?.[0]?.executionResult?.output;
+  if (output?.errors?.length) throw new SnuApiError(502, output.errors.map(e => e.message).join('; '));
+
+  const search = output?.data?.GlideSearch_Query?.search;
+  if (!search) throw new SnuApiError(502, 'Unexpected response shape from full-search API');
+
+  return {
+    results: search.searchResults.map(r => ({
+      title: stripHighlight(r.title),
+      text: r.text ? stripHighlight(r.text) : null,
+      sysId: r.sysId,
+      table: r.table,
+      url: r.url ? new URL(r.url, ORIGIN).toString() : null,
+      score: r.score,
+      columns: r.columns,
+    })),
+    totalHits: search.totalHits,
+    count: search.count,
+    currentPage: search.currentPage,
+    nextPaginationToken: search.nextPaginationToken,
+    typeFilters: search.filters,
+    facets: search.searchFacets.map(f => ({
+      type: f.type,
+      name: f.name,
+      order: f.order,
+      facetConfigSysId: f.facetConfigSysId,
+      count: f.data.count,
+      options: f.data.options,
+    })),
+  };
 }
